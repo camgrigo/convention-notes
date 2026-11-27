@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Convention Notes</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f5f1; --card:#fff; --ink:#1d1d1f; --mute:#6b6b70; --line:#dedbd2; --accent:#4a6da7; --rec:#c0392b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#17181b; --card:#212327; --ink:#ececec; --mute:#9a9aa0; --line:#34363c; --accent:#8fb0e6; --rec:#ff6b5e; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.55 -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:12px 18px; border-bottom:1px solid var(--line); background:var(--card); }
+  h1 { font-size:17px; margin:0 12px 0 0; }
+  button, select { font:inherit; padding:7px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button.stop { background:var(--rec); border-color:var(--rec); color:#fff; font-weight:600; }
+  button:disabled { opacity:.45; cursor:default; }
+  #status { margin-left:auto; color:var(--mute); font-size:14px; display:flex; align-items:center; gap:8px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--mute); }
+  .dot.on { background:var(--rec); animation:pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity:.3; } }
+  main { flex:1; display:grid; grid-template-columns: 1fr 300px; min-height:0; }
+  @media (max-width: 760px) { main { grid-template-columns:1fr; grid-template-rows: 1fr 200px; } }
+  #transcript { overflow-y:auto; padding:22px 26px; font-size:18px; white-space:pre-wrap; }
+  #transcript .interim { color:var(--mute); }
+  #transcript .ref { color:var(--accent); font-weight:600; cursor:pointer; text-decoration:underline dotted; }
+  #transcript .stamp { display:block; color:var(--mute); font-size:12px; margin-top:14px; }
+  aside { border-left:1px solid var(--line); background:var(--card); overflow-y:auto; padding:14px 16px; }
+  aside h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); margin:0 0 8px; }
+  #refs { list-style:none; margin:0; padding:0; }
+  #refs li { padding:7px 0; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:8px; cursor:pointer; }
+  #refs li span:last-child { color:var(--mute); font-size:12px; }
+  #warn { background:#b3541e; color:#fff; padding:10px 18px; display:none; }
+  label { font-size:14px; color:var(--mute); display:flex; align-items:center; gap:6px; }
+</style>
+</head>
+<body>
+<div id="warn"></div>
+<header>
+  <h1>Convention Notes</h1>
+  <button id="start" class="primary">Start session</button>
+  <button id="stop" class="stop" disabled>Stop</button>
+  <button id="saveText" disabled>Save transcript</button>
+  <button id="saveAudio" disabled>Save audio</button>
+  <button id="clear">New session</button>
+  <label><input type="checkbox" id="auto" checked> Auto-open scriptures</label>
+  <div id="status"><span class="dot" id="dot"></span><span id="statusText">Idle</span></div>
+</header>
+<main>
+  <div id="transcript"></div>
+  <aside>
+    <h2>Scriptures</h2>
+    <ul id="refs"></ul>
+  </aside>
+</main>
+
+<script>
+// ---------- Bible books (number = position 1..66) with spoken aliases ----------
+const BOOKS = [
+  ["Genesis"],["Exodus"],["Leviticus"],["Numbers"],["Deuteronomy"],["Joshua"],["Judges"],["Ruth"],
+  ["1 Samuel"],["2 Samuel"],["1 Kings"],["2 Kings"],["1 Chronicles"],["2 Chronicles"],["Ezra"],["Nehemiah"],
+  ["Esther"],["Job"],["Psalms","Psalm"],["Proverbs","Proverb"],["Ecclesiastes"],
+  ["Song of Solomon","Song of Songs"],["Isaiah"],["Jeremiah"],["Lamentations"],["Ezekiel"],["Daniel"],
+  ["Hosea"],["Joel"],["Amos"],["Obadiah"],["Jonah"],["Micah"],["Nahum"],["Habakkuk"],["Zephaniah"],
+  ["Haggai"],["Zechariah"],["Malachi"],
+  ["Matthew"],["Mark"],["Luke"],["John"],["Acts"],["Romans"],["1 Corinthians"],["2 Corinthians"],
+  ["Galatians"],["Ephesians"],["Philippians"],["Colossians"],["1 Thessalonians"],["2 Thessalonians"],
+  ["1 Timothy"],["2 Timothy"],["Titus"],["Philemon"],["Hebrews"],["James"],["1 Peter"],["2 Peter"],
+  ["1 John"],["2 John"],["3 John"],["Jude"],["Revelation","Revelations"]
+];
+const SINGLE_CHAPTER = new Set([31, 57, 63, 64, 65]); // Obadiah, Philemon, 2 John, 3 John, Jude
+const ORD = { "1": "(?:1st|1|first|one|i)", "2": "(?:2nd|2|second|two|ii)", "3": "(?:3rd|3|third|three|iii)" };
+
+// Build one alternation, longest names first, so "1 John" wins over "John".
+const bookLookup = [];   // {re source, number, name}
+BOOKS.forEach((names, i) => names.forEach(n => {
+  const m = n.match(/^([123]) (.+)$/);
+  const src = m ? ORD[m[1]] + "\\s+" + m[2] : n.replace(/ /g, "\\s+");
+  bookLookup.push({ src, number: i + 1, name: names[0], len: n.length + (m ? 10 : 0) });
+}));
+bookLookup.sort((a, b) => b.len - a.len);
+const BOOK_ALT = bookLookup.map(b => "(" + b.src + ")").join("|");
+// book  [chapter] N  ( :V | [filler] verse(s) V )  [ - / to / through / and V2 ]
+const REF_RE = new RegExp(
+  "\\b(?:" + BOOK_ALT + ")\\b[\\s,]*(?:chapter\\s+|verses?\\s+)?(\\d{1,3})" +
+  "(?:\\s*[:.]\\s*(\\d{1,3})|[^\\d]{0,45}?\\bverses?\\s+(\\d{1,3}))?" +
+  "(?:\\s*(?:-|–|to|through|and)\\s*(\\d{1,3}))?", "gi");
+const NB = bookLookup.length;
+
+const WORDNUM = { one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,eleven:11,twelve:12,
+  thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,twenty:20 };
+function normalize(s) {  // "chapter three verse five" -> "chapter 3 verse 5"
+  return s.replace(/\b(chapter|verses?)\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/gi,
+    (_, k, w) => k + " " + WORDNUM[w.toLowerCase()]);
+}
+
+function findRefs(text) {
+  const out = []; REF_RE.lastIndex = 0; let m;
+  while ((m = REF_RE.exec(text))) {
+    let bi = -1;
+    for (let i = 1; i <= NB; i++) if (m[i]) { bi = i - 1; break; }
+    const book = bookLookup[bi];
+    let chapter = +m[NB + 1], verse = +(m[NB + 2] || m[NB + 3] || 0), verse2 = +(m[NB + 4] || 0);
+    if (SINGLE_CHAPTER.has(book.number) && !verse) { verse = chapter; chapter = 1; }
+    const hasVerse = verse > 0;
+    // Bare "John 3" with no "chapter" word and no verse is too ambiguous in speech: skip it.
+    if (!hasVerse && !/chapter/i.test(m[0])) continue;
+    if (chapter < 1 || chapter > 150 || verse > 176) continue;
+    out.push({ book: book.name, number: book.number, chapter, verse, verse2: verse2 > verse ? verse2 : 0,
+               hasVerse, start: m.index, end: m.index + m[0].length, raw: m[0] });
+  }
+  return out;
+}
+const pad = (n, l) => String(n).padStart(l, "0");
+function refUrl(r) {
+  const id = pad(r.number, 2) + pad(r.chapter, 3) + pad(r.verse || 1, 3);
+  return "https://www.jw.org/finder?wtlocale=E&pub=nwtsty&bible=" + id;
+}
+function refLabel(r) {
+  return r.book + " " + r.chapter + (r.hasVerse ? ":" + r.verse + (r.verse2 ? "-" + r.verse2 : "") : "");
+}
+
+// ---------- state ----------
+const $ = id => document.getElementById(id);
+const els = { t: $("transcript"), refs: $("refs"), dot: $("dot"), st: $("statusText"), warn: $("warn") };
+let running = false, recog = null, recorder = null, stream = null, chunks = [], audioMime = "";
+let scanBuf = "", scanPos = 0, lastKey = "", jwWin = null, wakeLock = null, startedAt = null, timer = null;
+let segments = JSON.parse(localStorage.getItem("cn_segments") || "[]");   // [{time, text}]
+let refLog = JSON.parse(localStorage.getItem("cn_refs") || "[]");         // [{time, label, url}]
+let interimText = "";
+
+function esc(s) { return s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
+function linkify(text) {
+  const refs = findRefs(text); let html = "", p = 0;
+  for (const r of refs) {
+    html += esc(text.slice(p, r.start)) + '<span class="ref" data-url="' + refUrl(r) + '">' + esc(text.slice(r.start, r.end)) + "</span>";
+    p = r.end;
+  }
+  return html + esc(text.slice(p));
+}
+function render() {
+  const atBottom = els.t.scrollHeight - els.t.scrollTop - els.t.clientHeight < 80;
+  let html = "", lastStamp = 0;
+  for (const s of segments) {
+    if (s.time - lastStamp > 120000) { html += '<span class="stamp">' + new Date(s.time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "</span>"; lastStamp = s.time; }
+    html += linkify(normalize(s.text)) + " ";
+  }
+  if (interimText) html += '<span class="interim">' + esc(interimText) + "</span>";
+  els.t.innerHTML = html || '<span class="interim">Press “Start session”, allow the microphone, and keep this tab open. Scriptures you hear open in a separate JW.org window.</span>';
+  if (atBottom) els.t.scrollTop = els.t.scrollHeight;
+  els.refs.innerHTML = refLog.slice().reverse().map(r =>
+    '<li data-url="' + r.url + '"><span>' + esc(r.label) + "</span><span>" +
+    new Date(r.time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "</span></li>").join("");
+  $("saveText").disabled = !segments.length;
+}
+function persist() {
+  localStorage.setItem("cn_segments", JSON.stringify(segments));
+  localStorage.setItem("cn_refs", JSON.stringify(refLog));
+}
+function warn(msg) { els.warn.textContent = msg; els.warn.style.display = msg ? "block" : "none"; }
+
+// ---------- JW.org window ----------
+function openJw(url) {
+  if (!jwWin || jwWin.closed) jwWin = window.open(url, "jw-scripture");
+  else jwWin.location.href = url;
+  if (!jwWin) warn("The browser blocked the JW.org window. Allow pop-ups for this page, then click a scripture in the list.");
+}
+function scan() {
+  const from = Math.max(scanPos, scanBuf.length - 500);
+  const refs = findRefs(scanBuf.slice(from));
+  for (const r of refs) {
+    const key = r.number + ":" + r.chapter + ":" + r.verse;
+    if (r.hasVerse) scanPos = from + r.end;      // consumed; a chapter-only hit stays open for its verse
+    if (key === lastKey) continue;
+    lastKey = key;
+    const entry = { time: Date.now(), label: refLabel(r), url: refUrl(r) };
+    refLog.push(entry);
+    if ($("auto").checked) openJw(entry.url);
+  }
+}
+document.addEventListener("click", e => {
+  const el = e.target.closest("[data-url]");
+  if (el) openJw(el.dataset.url);
+});
+
+// ---------- speech recognition ----------
+function startRecognition() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  recog = new SR();
+  recog.continuous = true; recog.interimResults = true; recog.lang = "en-US";
+  recog.onresult = e => {
+    interimText = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const txt = e.results[i][0].transcript.trim();
+      if (!txt) continue;
+      if (e.results[i].isFinal) {
+        segments.push({ time: Date.now(), text: txt });
+        scanBuf += normalize(txt) + " ";
+        scan(); persist();
+      } else interimText += txt + " ";
+    }
+    render();
+  };
+  recog.onerror = e => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") { warn("Microphone or speech recognition permission was denied."); stop(); }
+    else if (e.error === "network") warn("Speech recognition needs an internet connection. Retrying…");
+  };
+  recog.onend = () => { if (running) setTimeout(() => { try { recog.start(); } catch (_) { startRecognition(); } }, 250); };
+  recog.start();
+}
+
+// ---------- session control ----------
+async function start() {
+  warn("");
+  if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) { warn("This browser has no speech recognition. Open this page in Google Chrome."); return; }
+  // Open the scripture window now, during the click, so later automatic navigation is not blocked as a pop-up.
+  if ($("auto").checked && (!jwWin || jwWin.closed)) {
+    jwWin = window.open("https://www.jw.org/en/library/bible/study-bible/books/", "jw-scripture");
+    window.focus();
+  }
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } }); }
+  catch (err) { warn("Could not use the microphone: " + err.message); return; }
+  audioMime = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+  chunks = [];
+  recorder = new MediaRecorder(stream, audioMime ? { mimeType: audioMime, audioBitsPerSecond: 64000 } : undefined);
+  recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  recorder.start(5000);
+  running = true; startedAt = Date.now();
+  startRecognition();
+  try { wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {}
+  $("start").disabled = true; $("stop").disabled = false; $("saveAudio").disabled = true;
+  els.dot.classList.add("on");
+  timer = setInterval(() => {
+    const s = Math.floor((Date.now() - startedAt) / 1000);
+    els.st.textContent = "Recording " + Math.floor(s / 3600) + ":" + pad(Math.floor(s / 60) % 60, 2) + ":" + pad(s % 60, 2);
+  }, 1000);
+  render();
+}
+function stop() {
+  if (!running) return;
+  running = false;
+  try { recog.stop(); } catch (_) {}
+  if (recorder && recorder.state !== "inactive") {
+    recorder.onstop = () => { $("saveAudio").disabled = !chunks.length; };
+    recorder.stop();
+  }
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  clearInterval(timer);
+  interimText = "";
+  $("start").disabled = false; $("stop").disabled = true;
+  els.dot.classList.remove("on"); els.st.textContent = "Stopped";
+  render();
+}
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+function fileStamp() {
+  const d = new Date(segments[0]?.time || Date.now());
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1, 2) + "-" + pad(d.getDate(), 2) + " " + pad(d.getHours(), 2) + pad(d.getMinutes(), 2);
+}
+$("start").onclick = start;
+$("stop").onclick = stop;
+$("saveText").onclick = () => {
+  let out = "Convention session — " + new Date(segments[0].time).toLocaleString() + "\n\n", last = 0;
+  for (const s of segments) {
+    if (s.time - last > 120000) { out += "\n\n[" + new Date(s.time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "]\n"; last = s.time; }
+    out += s.text + " ";
+  }
+  if (refLog.length) out += "\n\n\nScriptures\n" + refLog.map(r => new Date(r.time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "  " + r.label).join("\n") + "\n";
+  download(new Blob([out], { type: "text/plain" }), "Convention " + fileStamp() + ".txt");
+};
+$("saveAudio").onclick = () => {
+  const ext = audioMime.includes("mp4") ? "m4a" : "webm";
+  download(new Blob(chunks, { type: audioMime || "audio/webm" }), "Convention " + fileStamp() + "." + ext);
+};
+$("clear").onclick = () => {
+  if (running) { alert("Stop the session first."); return; }
+  if ((segments.length || chunks.length) && !confirm("Clear the transcript, scripture list and unsaved audio?")) return;
+  segments = []; refLog = []; chunks = []; scanBuf = ""; scanPos = 0; lastKey = "";
+  persist(); $("saveAudio").disabled = true; els.st.textContent = "Idle"; render();
+};
+window.addEventListener("beforeunload", e => { if (running || chunks.length) { e.preventDefault(); e.returnValue = ""; } });
+document.addEventListener("visibilitychange", async () => {
+  if (running && document.visibilityState === "visible" && !wakeLock) { try { wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {} }
+});
+render();
+</script>
+</body>
+</html>
