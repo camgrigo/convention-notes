@@ -8,7 +8,8 @@
   :root { color-scheme: light dark; --bg:#f6f5f1; --card:#fff; --ink:#1d1d1f; --mute:#6b6b70; --line:#dedbd2; --accent:#4a6da7; --rec:#c0392b; }
   @media (prefers-color-scheme: dark) { :root { --bg:#17181b; --card:#212327; --ink:#ececec; --mute:#9a9aa0; --line:#34363c; --accent:#8fb0e6; --rec:#ff6b5e; } }
   * { box-sizing: border-box; }
-  body { margin:0; font:16px/1.55 -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  [hidden] { display:none !important; }
+  body { margin:0; font:16px/1.55 -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--ink); height:100vh; height:100dvh; display:flex; flex-direction:column; }
   header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:12px 18px; border-bottom:1px solid var(--line); background:var(--card); }
   h1 { font-size:17px; margin:0 12px 0 0; }
   button, select { font:inherit; padding:7px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
@@ -19,17 +20,26 @@
   .dot { width:10px; height:10px; border-radius:50%; background:var(--mute); }
   .dot.on { background:var(--rec); animation:pulse 1.2s infinite; }
   @keyframes pulse { 50% { opacity:.3; } }
-  main { flex:1; display:grid; grid-template-columns: 1fr 300px; min-height:0; }
-  @media (max-width: 760px) { main { grid-template-columns:1fr; grid-template-rows: 1fr 200px; } }
-  #transcript { overflow-y:auto; padding:22px 26px; font-size:18px; white-space:pre-wrap; }
+  main { flex:1; display:grid; grid-template-columns: 1fr minmax(320px, 42%); min-height:0; }
+  @media (max-width: 760px) { main { grid-template-columns:1fr; grid-template-rows: 1fr 1.2fr; } aside { border-left:0 !important; border-top:1px solid var(--line); } #transcript { padding:14px 16px !important; font-size:16px !important; } header { padding:8px 10px !important; gap:6px !important; } h1 { display:none; } button { padding:6px 10px !important; } }
+  #transcript { overflow-y:auto; min-height:0; padding:22px 26px; font-size:18px; white-space:pre-wrap; }
   #transcript .interim { color:var(--mute); }
   #transcript .ref { color:var(--accent); font-weight:600; cursor:pointer; text-decoration:underline dotted; }
   #transcript .stamp { display:block; color:var(--mute); font-size:12px; margin-top:14px; }
-  aside { border-left:1px solid var(--line); background:var(--card); overflow-y:auto; padding:14px 16px; }
+  aside { border-left:1px solid var(--line); background:var(--card); display:flex; flex-direction:column; min-height:0; }
+  #viewer { flex:1; overflow-y:auto; padding:14px 18px 40px; position:relative; font-size:18px; line-height:1.6; }
+  #viewer h3 { margin:0 0 10px; font-size:15px; color:var(--mute); text-transform:uppercase; letter-spacing:.05em; }
+  #viewer p { margin:0 0 .7em; }
+  #viewer sup { color:var(--accent); font-size:.65em; }
+  #viewer .w_ch { font-size:1.6em; color:var(--accent); }
+  #viewer .hl { background:rgba(255,214,64,.42); border-radius:2px; }
+  #viewer .help { font-size:15px; color:var(--mute); }
+  #viewer .help a { color:var(--accent); }
   aside h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); margin:0 0 8px; }
-  #refs { list-style:none; margin:0; padding:0; }
-  #refs li { padding:7px 0; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:8px; cursor:pointer; }
-  #refs li span:last-child { color:var(--mute); font-size:12px; }
+  #refs { list-style:none; margin:0; padding:8px 10px; display:flex; gap:6px; overflow-x:auto; border-bottom:1px solid var(--line); flex:none; min-height:44px; }
+  #refs li { padding:4px 10px; border:1px solid var(--line); border-radius:999px; white-space:nowrap; cursor:pointer; font-size:14px; }
+  #refs li.cur { background:var(--accent); border-color:var(--accent); color:#fff; }
+  #refs:empty::before { content:'Scriptures you hear appear here'; color:var(--mute); font-size:13px; align-self:center; }
   #warn { background:#b3541e; color:#fff; padding:10px 18px; display:none; }
   label { font-size:14px; color:var(--mute); display:flex; align-items:center; gap:6px; }
 </style>
@@ -43,17 +53,21 @@
   <button id="saveText" disabled>Save transcript</button>
   <button id="saveAudio" disabled>Save audio</button>
   <button id="clear">New session</button>
-  <label><input type="checkbox" id="auto" checked> Auto-open scriptures</label>
+  <button id="importBtn">Import Bible</button>
+  <input type="file" id="epubFile" accept=".epub,application/epub+zip" hidden>
+  <label><input type="checkbox" id="rec" checked> Record audio</label>
+  <label id="autoLabel"><input type="checkbox" id="auto"> Open JW.org tab</label>
   <div id="status"><span class="dot" id="dot"></span><span id="statusText">Idle</span></div>
 </header>
 <main>
   <div id="transcript"></div>
   <aside>
-    <h2>Scriptures</h2>
     <ul id="refs"></ul>
+    <div id="viewer"></div>
   </aside>
 </main>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script>
 // ---------- Bible books (number = position 1..66) with spoken aliases ----------
 const BOOKS = [
@@ -127,13 +141,13 @@ let running = false, recog = null, recorder = null, stream = null, chunks = [], 
 let scanBuf = "", scanPos = 0, lastKey = "", jwWin = null, wakeLock = null, startedAt = null, timer = null;
 let segments = JSON.parse(localStorage.getItem("cn_segments") || "[]");   // [{time, text}]
 let refLog = JSON.parse(localStorage.getItem("cn_refs") || "[]");         // [{time, label, url}]
-let interimText = "";
+let interimText = "", curRef = -1, bibleReady = false;
 
 function esc(s) { return s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
 function linkify(text) {
   const refs = findRefs(text); let html = "", p = 0;
   for (const r of refs) {
-    html += esc(text.slice(p, r.start)) + '<span class="ref" data-url="' + refUrl(r) + '">' + esc(text.slice(r.start, r.end)) + "</span>";
+    html += esc(text.slice(p, r.start)) + '<span class="ref" data-ref="' + [r.number, r.chapter, r.verse, r.verse2].join(",") + '">' + esc(text.slice(r.start, r.end)) + "</span>";
     p = r.end;
   }
   return html + esc(text.slice(p));
@@ -146,11 +160,10 @@ function render() {
     html += linkify(normalize(s.text)) + " ";
   }
   if (interimText) html += '<span class="interim">' + esc(interimText) + "</span>";
-  els.t.innerHTML = html || '<span class="interim">Press “Start session”, allow the microphone, and keep this tab open. Scriptures you hear open in a separate JW.org window.</span>';
+  els.t.innerHTML = html || '<span class="interim">Press “Start session”, allow the microphone, and keep this page open and the screen on. Scriptures you hear appear in the panel alongside.</span>';
   if (atBottom) els.t.scrollTop = els.t.scrollHeight;
-  els.refs.innerHTML = refLog.slice().reverse().map(r =>
-    '<li data-url="' + r.url + '"><span>' + esc(r.label) + "</span><span>" +
-    new Date(r.time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "</span></li>").join("");
+  els.refs.innerHTML = refLog.map((r, i) => ({ r, i })).reverse().map(({ r, i }) =>
+    '<li data-i="' + i + '"' + (i === curRef ? ' class="cur"' : "") + ">" + esc(r.label) + "</li>").join("");
   $("saveText").disabled = !segments.length;
 }
 function persist() {
@@ -159,11 +172,91 @@ function persist() {
 }
 function warn(msg) { els.warn.textContent = msg; els.warn.style.display = msg ? "block" : "none"; }
 
-// ---------- JW.org window ----------
+// ---------- scripture display ----------
+const BOOK_NAMES = BOOKS.map(b => b[0]);
 function openJw(url) {
   if (!jwWin || jwWin.closed) jwWin = window.open(url, "jw-scripture");
   else jwWin.location.href = url;
-  if (!jwWin) warn("The browser blocked the JW.org window. Allow pop-ups for this page, then click a scripture in the list.");
+  if (!jwWin) warn("The browser blocked the JW.org tab. Allow pop-ups for this page.");
+}
+function idb() {
+  return new Promise((res, rej) => {
+    const q = indexedDB.open("convention-notes", 1);
+    q.onupgradeneeded = () => q.result.createObjectStore("chapters");
+    q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+  });
+}
+async function dbGet(key) {
+  const db = await idb();
+  return new Promise((res, rej) => { const q = db.transaction("chapters").objectStore("chapters").get(key); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+}
+async function dbPutMany(pairs) {
+  const db = await idb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction("chapters", "readwrite"), st = tx.objectStore("chapters");
+    pairs.forEach(([k, v]) => st.put(v, k));
+    tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+  });
+}
+function cleanChapter(xhtml) {   // keep only the chapter text with its verse markers
+  const doc = new DOMParser().parseFromString(xhtml, "text/html");
+  doc.querySelectorAll("script,style,link,img,aside,.w_navigation,.groupFootnote,.pageNum,a[href*='footnote']").forEach(n => n.remove());
+  doc.querySelectorAll("a").forEach(a => a.replaceWith(...a.childNodes));
+  doc.body.querySelectorAll("*").forEach(el => {
+    [...el.attributes].forEach(at => { if (at.name !== "id" && at.name !== "class") el.removeAttribute(at.name); });
+  });
+  return doc.body.innerHTML.trim();
+}
+async function importEpub(file) {
+  const v = $("viewer");
+  v.innerHTML = '<p class="help">Reading the Bible file…</p>';
+  const zip = await JSZip.loadAsync(file);
+  const navs = Object.keys(zip.files).filter(n => /bibleversenav\d+_\d+\.xhtml$/.test(n));
+  if (navs.length < 1000) throw new Error("This does not look like the New World Translation EPUB from JW.org.");
+  let batch = [];
+  for (let i = 0; i < navs.length; i++) {
+    const n = navs[i], bc = n.match(/bibleversenav(\d+)_(\d+)\.xhtml$/);
+    const nav = await zip.file(n).async("string");
+    const m = nav.match(/href="([^"#]+)#chapter\d+_verse\d+"/);
+    const f = m && zip.file(n.slice(0, n.lastIndexOf("/") + 1) + m[1]);
+    if (!f) continue;
+    batch.push([bc[1] + "_" + bc[2], cleanChapter(await f.async("string"))]);
+    if (batch.length === 60 || i === navs.length - 1) {
+      await dbPutMany(batch); batch = [];
+      v.innerHTML = '<p class="help">Importing the Bible… ' + Math.round((i + 1) / navs.length * 100) + "%</p>";
+    }
+  }
+  await dbPutMany([["ready", "1"]]);
+  bibleReady = true;
+  viewerHelp();
+}
+function viewerHelp() {
+  $("importBtn").hidden = bibleReady;
+  $("autoLabel").hidden = bibleReady;
+  $("viewer").innerHTML = bibleReady
+    ? '<p class="help">The Bible is saved on this device. When a scripture is mentioned, its whole chapter appears here, scrolled to the verse.</p>'
+    : '<p class="help"><b>One-time setup to show scriptures here:</b><br>1. <a id="epubLink" href="https://www.jw.org/en/library/bible/nwt/" target="_blank" rel="noopener">Download the Bible EPUB from JW.org</a> (about 16 MB).<br>2. Tap <b>Import Bible</b> above and choose that file.<br><br>It is then stored on this device and works offline. Until then, tap a scripture to open it on JW.org.</p>';
+  if (!bibleReady) fetch("https://b.jw-cdn.org/apis/pub-media/GETPUBMEDIALINKS?pub=nwt&langwritten=E&output=json&fileformat=EPUB")
+    .then(r => r.json()).then(d => { const u = d.files.E.EPUB[0].file.url, a = $("epubLink"); if (a && /^https:\/\//.test(u)) a.href = u; }).catch(() => {});
+}
+async function showRef(r, idx) {
+  curRef = idx ?? -1;
+  if (!bibleReady) { if (idx === undefined || $("auto").checked) openJw(refUrl(r)); return; }
+  const html = await dbGet(r.number + "_" + r.chapter), v = $("viewer");
+  if (!html) { v.innerHTML = '<p class="help">' + esc(BOOK_NAMES[r.number - 1] + " " + r.chapter) + " was not found.</p>"; return; }
+  v.innerHTML = "<h3></h3>" + html;
+  v.querySelector("h3").textContent = BOOK_NAMES[r.number - 1] + " " + r.chapter;
+  const lo = r.verse || 0, hi = r.verse2 || r.verse || 0, picked = [];
+  if (lo) {
+    const w = document.createTreeWalker(v, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT); let on = false, n;
+    while ((n = w.nextNode())) {
+      if (n.nodeType === 1) { const m = /^chapter\d+_verse(\d+)$/.exec(n.id || ""); if (m) on = +m[1] >= lo && +m[1] <= hi; }
+      else if (on && n.nodeValue.trim()) picked.push(n);
+    }
+    picked.forEach(t => { const sp = document.createElement("span"); sp.className = "hl"; t.replaceWith(sp); sp.appendChild(t); });
+  }
+  v.scrollTop = picked.length ? Math.max(0, picked[0].parentNode.offsetTop - 12) : 0;
+  render();
 }
 function scan() {
   const from = Math.max(scanPos, scanBuf.length - 500);
@@ -173,15 +266,24 @@ function scan() {
     if (r.hasVerse) scanPos = from + r.end;      // consumed; a chapter-only hit stays open for its verse
     if (key === lastKey) continue;
     lastKey = key;
-    const entry = { time: Date.now(), label: refLabel(r), url: refUrl(r) };
+    const entry = { time: Date.now(), label: refLabel(r), number: r.number, chapter: r.chapter, verse: r.verse, verse2: r.verse2 };
     refLog.push(entry);
-    if ($("auto").checked) openJw(entry.url);
+    if (bibleReady) showRef(entry, refLog.length - 1);
+    else if ($("auto").checked) openJw(refUrl(entry));
   }
 }
 document.addEventListener("click", e => {
-  const el = e.target.closest("[data-url]");
-  if (el) openJw(el.dataset.url);
+  const chip = e.target.closest("#refs li");
+  if (chip) { const i = +chip.dataset.i; const r = refLog[i]; if (bibleReady) showRef(r, i); else openJw(refUrl(r)); return; }
+  const el = e.target.closest("[data-ref]");
+  if (el) { const [number, chapter, verse, verse2] = el.dataset.ref.split(",").map(Number); const r = { number, chapter, verse, verse2 }; if (bibleReady) showRef(r); else openJw(refUrl(r)); }
 });
+$("importBtn").onclick = () => $("epubFile").click();
+$("epubFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { await importEpub(f); } catch (err) { viewerHelp(); warn("Import failed: " + err.message); }
+  e.target.value = "";
+};
 
 // ---------- speech recognition ----------
 function startRecognition() {
@@ -203,6 +305,7 @@ function startRecognition() {
   };
   recog.onerror = e => {
     if (e.error === "not-allowed" || e.error === "service-not-allowed") { warn("Microphone or speech recognition permission was denied."); stop(); }
+    else if (e.error === "audio-capture") warn("Transcription lost the microphone. Many phones cannot share it: stop, untick Record audio, and start again.");
     else if (e.error === "network") warn("Speech recognition needs an internet connection. Retrying…");
   };
   recog.onend = () => { if (running) setTimeout(() => { try { recog.start(); } catch (_) { startRecognition(); } }, 250); };
@@ -212,21 +315,23 @@ function startRecognition() {
 // ---------- session control ----------
 async function start() {
   warn("");
-  if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) { warn("This browser has no speech recognition. Open this page in Google Chrome."); return; }
-  // Open the scripture window now, during the click, so later automatic navigation is not blocked as a pop-up.
-  if ($("auto").checked && (!jwWin || jwWin.closed)) {
+  if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) { warn("This browser has no live transcription. Use Safari on iPhone or iPad, or Chrome on Android or a computer."); return; }
+  if (!bibleReady && $("auto").checked && (!jwWin || jwWin.closed)) {
     jwWin = window.open("https://www.jw.org/en/library/bible/study-bible/books/", "jw-scripture");
     window.focus();
   }
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } }); }
-  catch (err) { warn("Could not use the microphone: " + err.message); return; }
-  audioMime = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
-  chunks = [];
-  recorder = new MediaRecorder(stream, audioMime ? { mimeType: audioMime, audioBitsPerSecond: 64000 } : undefined);
-  recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-  recorder.start(5000);
   running = true; startedAt = Date.now();
-  startRecognition();
+  startRecognition();                      // started directly in the tap, as phones require
+  chunks = []; recorder = null; stream = null;
+  if ($("rec").checked) {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+      audioMime = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+      recorder = new MediaRecorder(stream, audioMime ? { mimeType: audioMime, audioBitsPerSecond: 64000 } : undefined);
+      recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+      recorder.start(5000);
+    } catch (err) { warn("Audio recording could not start (" + err.message + "). Transcription continues without it."); }
+  }
   try { wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {}
   $("start").disabled = true; $("stop").disabled = false; $("saveAudio").disabled = true;
   els.dot.classList.add("on");
@@ -286,6 +391,7 @@ window.addEventListener("beforeunload", e => { if (running || chunks.length) { e
 document.addEventListener("visibilitychange", async () => {
   if (running && document.visibilityState === "visible" && !wakeLock) { try { wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {} }
 });
+dbGet("ready").then(x => { bibleReady = !!x; }).catch(() => {}).finally(() => { $("autoLabel").hidden = bibleReady; if (!bibleReady) $("auto").checked = !matchMedia("(pointer: coarse)").matches; viewerHelp(); render(); });
 render();
 </script>
 </body>
